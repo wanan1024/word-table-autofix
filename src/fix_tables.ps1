@@ -263,7 +263,7 @@ if (-not [string]::IsNullOrWhiteSpace($Source)) {
 # ============================================================
 if ($Watch) {
     $dir = if ([string]::IsNullOrWhiteSpace($Target)) { Get-DownloadDir } else { $Target.Trim('"').Trim() }
-    if (-not (Test-Path -LiteralPath $dir)) { Say ("监控目录��存在: " + $dir); exit 1 }
+    if (-not (Test-Path -LiteralPath $dir)) { Say ("监控目录不存在: " + $dir); exit 1 }
 
     $mtx = New-Object System.Threading.Mutex($false, "Local\DoubaoTableMonitor")
     if (-not $mtx.WaitOne(0)) { exit 0 }   # 已有实例在跑，不重复启动
