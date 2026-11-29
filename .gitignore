@@ -1,0 +1,11 @@
+# 编译产物
+*.exe
+*.ico
+# 运行时垃圾
+*.bak
+log.txt
+_原始备份/
+# 编辑器
+.vs/
+.vscode/
+*.suo
