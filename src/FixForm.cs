@@ -29,7 +29,7 @@ public class FixForm : Form
     {
         ps1Path = Path.Combine(Application.StartupPath, "fix_tables.ps1");
 
-        Text = "实验报告表格修整";
+        Text = "实验报告修整";
         ClientSize = new Size(620, 470);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
@@ -38,7 +38,7 @@ public class FixForm : Form
         BackColor = Color.FromArgb(248, 249, 251);
 
         lblTitle = new Label();
-        lblTitle.Text = "实验报告表格修整";
+        lblTitle.Text = "实验报告修整";
         lblTitle.Font = new Font("Microsoft YaHei", 15F, FontStyle.Bold);
         lblTitle.ForeColor = Color.FromArgb(32, 40, 56);
         lblTitle.Location = new Point(20, 16);
@@ -46,7 +46,7 @@ public class FixForm : Form
         Controls.Add(lblTitle);
 
         lblSub = new Label();
-        lblSub.Text = "拖进 Word 文件，自动修好表格属性，另存为新文件，原文件送进回收站。";
+        lblSub.Text = "拖进 Word 文件，清除强制分页造成的空白并优化表格、截图与代码排版，另存新文件。";
         lblSub.ForeColor = Color.FromArgb(110, 118, 132);
         lblSub.Location = new Point(22, 50);
         lblSub.AutoSize = true;
@@ -147,8 +147,8 @@ public class FixForm : Form
         Controls.Add(btnOpenDir);
 
         lblFooter = new Label();
-        lblFooter.Text = "修好之后：往表格里插图片、贴大段文字，表格会自己往下撑，不会遮住内容。\r\n" +
-                         "只改表格属性，不动文字和排版。";
+        lblFooter.Text = "清除表格内强制分页、多余空段和残留空文本框，实验结果文本框自动移回表格。\r\n" +
+                         "竖排标签行不会在页尾被拆坏；图片等比缩放不裁切，代码单倍行距。";
         lblFooter.ForeColor = Color.FromArgb(130, 138, 150);
         lblFooter.Location = new Point(20, 400);
         lblFooter.Size = new Size(580, 40);
