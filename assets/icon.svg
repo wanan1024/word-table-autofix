@@ -1,17 +1,87 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="#2563EB"/>
-  <rect x="50" y="42" width="130" height="166" rx="12" fill="#FFFFFF"/>
-  <g stroke="#C7D2E5" stroke-width="4">
-    <line x1="50" y1="84" x2="180" y2="84"/>
-    <line x1="50" y1="126" x2="180" y2="126"/>
-    <line x1="50" y1="168" x2="180" y2="168"/>
-    <line x1="94" y1="42" x2="94" y2="208"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="实验报告修整">
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5FA0FF"/>
+      <stop offset="0.55" stop-color="#5B7CF8"/>
+      <stop offset="1" stop-color="#5A50EE"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="0.42" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EDF1FA"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFCB5C"/>
+      <stop offset="0.55" stop-color="#FB9A2E"/>
+      <stop offset="1" stop-color="#F26A1B"/>
+    </linearGradient>
+    <radialGradient id="badgeHi" cx="0.32" cy="0.26" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <filter id="shBase" x="-20%" y="-20%" width="140%" height="150%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+      <feOffset dy="10" result="o"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.30"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="shPaper" x="-25%" y="-25%" width="150%" height="160%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10"/>
+      <feOffset dy="9" result="o"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.32"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="shBadge" x="-30%" y="-30%" width="160%" height="170%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="9"/>
+      <feOffset dy="7" result="o"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.38"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+
+    <mask id="wrenchMask" maskUnits="userSpaceOnUse" x="-70" y="-70" width="140" height="180">
+      <rect x="-70" y="-70" width="140" height="180" fill="#fff"/>
+      <rect x="-12" y="-58" width="24" height="32" fill="#000"/>
+      <circle cx="0" cy="58" r="7" fill="#000"/>
+    </mask>
+  </defs>
+
+  <!-- 底座 -->
+  <g filter="url(#shBase)">
+    <rect x="36" y="36" width="440" height="440" rx="98" fill="url(#base)"/>
   </g>
-  <g fill="#E2E8F0">
-    <rect x="98" y="88" width="78" height="34" rx="4"/>
-    <rect x="54" y="130" width="36" height="34" rx="4"/>
-    <rect x="98" y="130" width="78" height="34" rx="4"/>
+  <rect x="36" y="36" width="440" height="440" rx="98" fill="url(#gloss)"/>
+
+  <!-- 文档 + 表格 -->
+  <g transform="rotate(-8 256 256)">
+    <g filter="url(#shPaper)">
+      <path d="M166 104 H300 L358 162 V356 A20 20 0 0 1 338 376 H166 A20 20 0 0 1 146 356 V124 A20 20 0 0 1 166 104 Z" fill="url(#paper)"/>
+    </g>
+    <path d="M300 104 L358 162 H300 Z" fill="#D2DAEA"/>
+    <rect x="168" y="148" width="92" height="14" rx="7" fill="#C6D1E5"/>
+    <rect x="168" y="190" width="168" height="148" rx="8" fill="#F8FAFE" stroke="#C3CEE3" stroke-width="6"/>
+    <g stroke="#C3CEE3" stroke-width="6" stroke-linecap="round">
+      <path d="M210 190 V338"/>
+      <path d="M252 190 V338"/>
+      <path d="M294 190 V338"/>
+      <path d="M168 227 H336"/>
+      <path d="M168 264 H336"/>
+      <path d="M168 301 H336"/>
+    </g>
   </g>
-  <circle cx="176" cy="176" r="42" fill="#16A34A"/>
-  <path d="M155 176 l14 14 l28 -30" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+  <!-- 扳手徽章 -->
+  <g filter="url(#shBadge)">
+    <circle cx="368" cy="366" r="88" fill="url(#badge)"/>
+  </g>
+  <circle cx="368" cy="366" r="88" fill="url(#badgeHi)"/>
+  <g transform="translate(368 366) rotate(-45)">
+    <g mask="url(#wrenchMask)" fill="#FFFFFF">
+      <rect x="-14" y="2" width="28" height="76" rx="14"/>
+      <circle cx="0" cy="-20" r="32"/>
+    </g>
+  </g>
 </svg>
