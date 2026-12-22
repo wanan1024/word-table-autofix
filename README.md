@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.svg" width="120" alt="实验报告修整">
+</p>
+
 # word-table-autofix · 实验报告修整
 
 Windows 小工具：把 Word/WPS 实验报告模板里被排坏的版式一键修好，重点是消除页尾大片空白和修好被拆坏的竖排标签行。
@@ -65,7 +69,7 @@ EXE 本身不含排版规则，真正干活的是同目录的 fix_tables.ps1，�
     src/fix_tables.ps1   排版规则本体（PowerShell）
     src/FixForm.cs       窗口程序源码（C# WinForms）
     build.bat            编译脚本：用系统自带 csc.exe 生成 EXE
-    assets/icon.svg      图标
+    assets/icon.svg      图标（矢量）
 
 ## 编译
 
