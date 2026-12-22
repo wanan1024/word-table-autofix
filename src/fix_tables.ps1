@@ -48,9 +48,9 @@ function Get-DownloadDir {
     return $p
 }
 
-function Compress-BlankParagraphs($doc) {
-    # 把每个单元格里"连续 3 个以上空段落"压成 2 个，去掉被空回车撑出的整页空白
-    # 返回清理掉的空段落个数
+function Normalize-InputParagraphs($doc) {
+    # 两端对齐(3)或分散对齐(4)会在回车后把上一行拉满整行。
+    # 仅把表格内的纯文字输入段落改为左对齐；不改字体、字号、加粗、缩进、行距和图片对齐。
     $total = 0
     if ($doc.Tables.Count -eq 0) { return 0 }
 
@@ -66,40 +66,477 @@ function Compress-BlankParagraphs($doc) {
             $paras = $c.Range.Paragraphs
             $n = 0
             try { $n = $paras.Count } catch { continue }
-            if ($n -lt 4) { continue }                             # 段落太少，不可能有 3 个连续空段
-
-            # 先标记每段是否为空
-            $blank = New-Object 'System.Boolean[]' $n
             for ($i = 1; $i -le $n; $i++) {
-                $txt = ""
-                try { $txt = $paras.Item($i).Range.Text } catch { $txt = "" }
-                $txt = $txt.Replace([string][char]13, "").Replace([string][char]7, "").Replace([string][char]11, "").Trim()
-                $blank[$i - 1] = ($txt.Length -eq 0)
-            }
+                try {
+                    $p = $paras.Item($i)
+                    $alignment = $p.Alignment
+                    if (($alignment -ne 3) -and ($alignment -ne 4)) { continue }
 
-            # 从后往前找连续空段块，保留最后 2 个，删掉中间多余的
-            $i = $n
-            while ($i -ge 1) {
-                if (-not $blank[$i - 1]) { $i--; continue }
-                $j = $i
-                while ($j -ge 1 -and $blank[$j - 1]) { $j-- }
-                $len = $i - $j                                          # $j+1 .. $i 是连续空段块
-                if ($len -ge 3) {
-                    # 空段块顶到单元格末尾时只留 1 个：末尾零星空段最容易把表格尾巴挤成空白页
-                    $keep = 2
-                    if ($i -eq $n) { $keep = 1 }
-                    for ($k = $i - $keep; $k -ge ($j + 1); $k--) {
-                        try {
-                            $paras.Item($k).Range.Delete() | Out-Null
-                            $total++
-                        } catch {}
+                    # 图片所在段落保留原来的居中/对齐方式，避免插图位置发生变化。
+                    $hasObject = $false
+                    try { $hasObject = ($p.Range.InlineShapes.Count -gt 0) } catch {}
+                    if (-not $hasObject) {
+                        try { $hasObject = ($p.Range.ShapeRange.Count -gt 0) } catch {}
                     }
-                }
-                $i = $j
+                    if ($hasObject) { continue }
+
+                    $p.Alignment = 0
+                    $total++
+                } catch {}
             }
         }
     }
     return $total
+}
+
+function Test-RangeHasObjects($range) {
+    # 图片、文本框锚点、域和公式所在的段落不能按空段删除。
+    try { if ($range.InlineShapes.Count -gt 0) { return $true } } catch {}
+    try { if ($range.ShapeRange.Count -gt 0) { return $true } } catch {}
+    try { if ($range.Fields.Count -gt 0) { return $true } } catch {}
+    try { if ($range.OMaths.Count -gt 0) { return $true } } catch {}
+    return $false
+}
+
+function Test-BlankParagraph($p) {
+    try {
+        $text = $p.Range.Text
+        $visible = $text -replace "[`r`n`t `f\x07]", ""
+        if (-not [string]::IsNullOrWhiteSpace($visible)) { return $false }
+        return (-not (Test-RangeHasObjects $p.Range))
+    } catch {
+        return $false
+    }
+}
+
+function Remove-TrailingBlankParagraphs($doc) {
+    # 单元格最后必须保留一个段落标记，因此只清理末尾倒数第二个及更早的空段。
+    # 倒序删除可避免 COM 段落下标在删除后发生变化。
+    $removed = 0
+    foreach ($t in $doc.Tables) {
+        $seen = @{}
+        foreach ($c in @($t.Range.Cells)) {
+            $key = ""
+            try { $key = [string]$c.Range.Start } catch { continue }
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+
+            for ($i = $c.Range.Paragraphs.Count - 1; $i -ge 1; $i--) {
+                try {
+                    $p = $c.Range.Paragraphs.Item($i)
+                    if (-not (Test-BlankParagraph $p)) { break }
+                    $p.Range.Delete() | Out-Null
+                    $removed++
+                } catch {
+                    break
+                }
+            }
+        }
+    }
+    return $removed
+}
+
+function Remove-TextBoxPageBreaks($doc) {
+    # 只处理带文本框锚点的段落，不碰正文中有意保留的分页符。
+    $removed = 0
+    for ($si = 1; $si -le $doc.Shapes.Count; $si++) {
+        try {
+            $s = $doc.Shapes.Item($si)
+            if ($s.Type -ne 17) { continue }
+            $p = $s.Anchor.Paragraphs.Item(1)
+            $chars = $p.Range.Characters
+            for ($ci = $chars.Count; $ci -ge 1; $ci--) {
+                $ch = $chars.Item($ci)
+                if ($ch.Text -match "`f") {
+                    $ch.Delete() | Out-Null
+                    $removed++
+                }
+            }
+        } catch {}
+    }
+    return $removed
+}
+
+function Convert-ResultTextBoxesToTable($doc) {
+    # 实验结果后的浮动文本框会造成整段无法随表格分页。
+    # 仅处理紧跟“调试过程及实验结果”表格的文本框，其他文本框保持原样。
+    $converted = 0
+    for ($si = $doc.Shapes.Count; $si -ge 1; $si--) {
+        try {
+            $s = $doc.Shapes.Item($si)
+            if ($s.Type -ne 17 -or $s.Width -lt 40) { continue }
+            $anchor = $s.Anchor.Duplicate
+            $targetCell = $null
+            foreach ($t in $doc.Tables) {
+                if ($t.Range.End -le $anchor.Start -and ($anchor.Start - $t.Range.End) -le 20) {
+                    $label = $t.Rows.Item($t.Rows.Count).Cells.Item(1).Range.Text
+                    if ($label -match "调试过程" -and $label -match "实验结果") {
+                        $targetCell = $t.Rows.Item($t.Rows.Count).Cells.Item($t.Rows.Item($t.Rows.Count).Cells.Count)
+                    }
+                }
+            }
+            if ($targetCell -eq $null) { continue }
+
+            $content = $s.TextFrame.TextRange
+            $content.Copy() | Out-Null
+            $insert = $targetCell.Range.Duplicate
+            $insert.Start = $targetCell.Range.End - 1
+            $insert.End = $insert.Start
+            $anchorParagraph = $anchor.Paragraphs.Item(1)
+            $s.Delete() | Out-Null
+            $insert.Paste() | Out-Null
+
+            # 保留表格之间的独立空段，防止两个表格自动合并；压缩到1磅不占页面。
+            $anchorParagraph.Range.Font.Size = 1
+            $anchorParagraph.Format.SpaceBefore = 0
+            $anchorParagraph.Format.SpaceAfter = 0
+            $anchorParagraph.Format.LineSpacingRule = 4
+            $anchorParagraph.Format.LineSpacing = 1
+            $converted++
+        } catch {}
+    }
+    return $converted
+}
+
+function Optimize-BodySpacing($doc) {
+    # 只统一多段内容单元格的段落节奏，不改字体、字号、缩进和模板标签。
+    $changed = 0
+    foreach ($t in $doc.Tables) {
+        $seen = @{}
+        foreach ($c in @($t.Range.Cells)) {
+            $key = ""
+            try { $key = [string]$c.Range.Start } catch { continue }
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            if ($c.Range.Paragraphs.Count -lt 2) { continue }
+
+            $inCode = $false
+            for ($i = 1; $i -le $c.Range.Paragraphs.Count; $i++) {
+                try {
+                    $p = $c.Range.Paragraphs.Item($i)
+                    $plain = ($p.Range.Text -replace "[`r`n`t`f\x07]", "").Trim()
+                    if ($plain -eq "代码文本") { $inCode = $true; continue }
+                    if ($inCode) { continue }
+                    $f = $p.Format
+                    $f.SpaceBefore = 0
+                    $f.SpaceAfter = 3
+                    $f.LineSpacingRule = 5
+                    $f.LineSpacing = 13.8
+                    $changed++
+                } catch {}
+            }
+        }
+    }
+    return $changed
+}
+
+function Optimize-CodeBlocks($doc) {
+    # “代码文本”之后按代码排版：等宽西文字体、单倍行距、0段前段后。
+    $changed = 0
+    foreach ($t in $doc.Tables) {
+        $seen = @{}
+        foreach ($c in @($t.Range.Cells)) {
+            $key = ""
+            try { $key = [string]$c.Range.Start } catch { continue }
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+
+            $inCode = $false
+            for ($i = 1; $i -le $c.Range.Paragraphs.Count; $i++) {
+                try {
+                    $p = $c.Range.Paragraphs.Item($i)
+                    $plain = ($p.Range.Text -replace "[`r`n`t`f\x07]", "").Trim()
+                    if ($plain -eq "代码文本") {
+                        $inCode = $true
+                        $p.Format.SpaceBefore = 6
+                        $p.Format.SpaceAfter = 3
+                        $p.Range.Font.Bold = 1
+                        continue
+                    }
+                    if (-not $inCode) { continue }
+                    $p.Alignment = 0
+                    $p.Format.SpaceBefore = 0
+                    $p.Format.SpaceAfter = 0
+                    $p.Format.LineSpacingRule = 0
+                    $p.Format.FirstLineIndent = 0
+                    $p.Range.Font.NameAscii = "Consolas"
+                    $p.Range.Font.NameOther = "Consolas"
+                    $p.Range.Font.NameFarEast = "宋体"
+                    $p.Range.Font.Size = 9.5
+                    $changed++
+                } catch {}
+            }
+        }
+    }
+    return $changed
+}
+
+function Remove-ForcedBreaksInTables($doc) {
+    # 表格单元格里的“段前分页”和手工分页符，是页尾大片空白最主要的来源：
+    # 它会把后面的整段内容整体推到下一页，前一页留下半页甚至整页空白。
+    # 表格行本身已允许跨页，单元格内不需要任何强制分页。
+    #
+    # 例外：行首第一个单元格第一段上的分页不能删。
+    # 它是模板用来让“总结”这类大块内容整行从新页开始的；
+    # 删掉后该行会被拆到两页，竖排标签列在极矮的碎片里排不下，
+    # 会被渲染成横排且从右往左读（“总结”变成“结 总”）。
+    $removed = 0
+    foreach ($t in $doc.Tables) {
+        $seen = @{}
+        foreach ($c in @($t.Range.Cells)) {
+            $key = ""
+            try { $key = [string]$c.Range.Start } catch { continue }
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+
+            # 保护行首单元格第一段上的分页
+            $protectFirst = $false
+            try {
+                $row = $c.Row
+                if ($c.ColumnIndex -eq 1 -and $c.Range.Paragraphs.Count -gt 0) { $protectFirst = $true }
+            } catch {}
+
+            for ($i = 1; $i -le $c.Range.Paragraphs.Count; $i++) {
+                try {
+                    $p = $c.Range.Paragraphs.Item($i)
+                    try {
+                        if ($p.Format.PageBreakBefore -ne 0) {
+                            if (-not ($protectFirst -and $i -eq 1)) {
+                                $p.Format.PageBreakBefore = 0
+                                $removed++
+                            }
+                        }
+                    } catch {}
+
+                    # 手工插入的分页符（^m）逐字符删除；只删分页符，不动其它字符。
+                    $chars = $p.Range.Characters
+                    for ($ci = $chars.Count; $ci -ge 1; $ci--) {
+                        try {
+                            $ch = $chars.Item($ci)
+                            if ($ch.Text -match "`f") {
+                                $ch.Delete() | Out-Null
+                                $removed++
+                            }
+                        } catch {}
+                    }
+                } catch {}
+            }
+        }
+    }
+    return $removed
+}
+
+function Fix-SplitLabelRows($doc) {
+    # 行首标签列是竖排文字时，如果这一行在页面底部只占极矮的一条就被拆到下一页，
+    # 竖排标签在碎片里排不下，会被渲染成横排且从右往左读（“总结”变成“结 总”）。
+    # 这类行改为整行从新页开始，避免竖排标签被压坏。
+    $changed = 0
+    try { $doc.Repaginate() } catch {}
+    $usable = $doc.PageSetup.PageHeight - $doc.PageSetup.TopMargin - $doc.PageSetup.BottomMargin
+    if ($usable -le 0) { return 0 }
+
+    foreach ($t in $doc.Tables) {
+        for ($ri = 1; $ri -le $t.Rows.Count; $ri++) {
+            try {
+                $row = $t.Rows.Item($ri)
+                $labelCell = $row.Cells.Item(1)
+                # 横排标签列不会被压坏，不需要处理
+                if ($labelCell.Range.Orientation -eq 0) { continue }
+
+                $firstPara = $labelCell.Range.Paragraphs.Item(1)
+                if ($firstPara.Format.PageBreakBefore -ne 0) { continue }
+
+                # 竖排标签需要的高度按字数估算：字数×约15磅，再留一点余量；
+                # 剩余空间不够放标签就整行推到新页。阈值按标签长度取，避免误推造成大片空白。
+                $labelText = ($labelCell.Range.Text -replace "[`r`n`t `f\x07]", "")
+                $need = [math]::Max(120, (($labelText.Length) * 15) + 40)
+
+                $top = $firstPara.Range.Information(6)
+                $remain = $doc.PageSetup.PageHeight - $doc.PageSetup.BottomMargin - $top
+                if ($remain -lt $need) {
+                    $firstPara.Format.PageBreakBefore = -1
+                    $changed++
+                    try { $doc.Repaginate() } catch {}
+                }
+            } catch {}
+        }
+    }
+    return $changed
+}
+
+function Remove-EmptyShapes($doc) {
+    # 残留的空文本框会在页面上占位并干扰分页；内容为空且不含图片的直接删除。
+    $removed = 0
+    for ($si = $doc.Shapes.Count; $si -ge 1; $si--) {
+        try {
+            $s = $doc.Shapes.Item($si)
+            $text = $null
+            try { $text = $s.TextFrame.TextRange.Text } catch { continue }   # 没有文本框的图形（如图片）一律不动
+            if ($null -eq $text) { continue }
+            $visible = $text -replace "[`r`n`t `f\x07]", ""
+            if (-not [string]::IsNullOrWhiteSpace($visible)) { continue }
+
+            $hasPic = $false
+            try { $hasPic = ($s.TextFrame.TextRange.InlineShapes.Count -gt 0) } catch {}
+            if ($hasPic) { continue }
+
+            $s.Delete() | Out-Null
+            $removed++
+        } catch {}
+    }
+    return $removed
+}
+function Optimize-KeepWithNext($doc) {
+    # 只用“与下段同页”把标题和它的正文/截图绑在一起。
+    # 不再插入段前分页：表格内强制分页会把整段内容推到下一页，直接造成半页空白。
+    $changed = 0
+    foreach ($t in $doc.Tables) {
+        $seen = @{}
+        foreach ($c in @($t.Range.Cells)) {
+            $key = ""
+            try { $key = [string]$c.Range.Start } catch { continue }
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+
+            $isSummary = $false
+            try {
+                $row = $c.RowIndex
+                $label = $t.Rows.Item($row).Cells.Item(1).Range.Text -replace "[`r`n`t `f\x07]", ""
+                $isSummary = ($label -eq "总结" -and $c.ColumnIndex -gt 1)
+            } catch {}
+            $summaryHeader = $isSummary
+
+            for ($i = 1; $i -le $c.Range.Paragraphs.Count; $i++) {
+                try {
+                    $p = $c.Range.Paragraphs.Item($i)
+                    $plain = ($p.Range.Text -replace "[`r`n`t`f\x07]", "").Trim()
+                    $keep = $summaryHeader
+                    if ($plain -match "^(场景\s*[0-9一二三四五六七八九十]|环境挂载|代码文本)") { $keep = $true }
+                    if ($keep) {
+                        $p.Format.KeepWithNext = -1
+                        $changed++
+                    }
+                    if ($summaryHeader -and $plain -eq "代码文本") { $summaryHeader = $false }
+                } catch {}
+            }
+        }
+    }
+
+    return $changed
+}
+
+function Optimize-PicturesInRange($range, [double]$fallbackWidth) {
+    $changed = 0
+    for ($i = 1; $i -le $range.InlineShapes.Count; $i++) {
+        try {
+            $pic = $range.InlineShapes.Item($i)
+            $maxWidth = $fallbackWidth
+            try {
+                if ($pic.Range.Cells.Count -gt 0) {
+                    $cellWidth = $pic.Range.Cells.Item(1).Width - 12
+                    if ($cellWidth -ge 80 -and $cellWidth -lt 10000) {
+                        $maxWidth = [math]::Min($maxWidth, $cellWidth)
+                    }
+                }
+            } catch {}
+            if ($maxWidth -lt 80) { $maxWidth = $fallbackWidth }
+            if ($pic.Width -gt $maxWidth) {
+                $ratio = $maxWidth / $pic.Width
+                $pic.LockAspectRatio = -1
+                $pic.Width = $maxWidth
+                $pic.Height = $pic.Height * $ratio
+                $changed++
+            }
+            $p = $pic.Range.Paragraphs.Item(1)
+            $plain = ($p.Range.Text -replace "[`r`n`t`f\x07]", "").Trim()
+            if ([string]::IsNullOrWhiteSpace($plain)) { $p.Alignment = 1 }
+        } catch {}
+    }
+    return $changed
+}
+
+function Optimize-TextBoxesAndPictures($doc, [double]$avail) {
+    $changed = 0
+    $pageHeight = $doc.PageSetup.PageHeight - $doc.PageSetup.TopMargin - $doc.PageSetup.BottomMargin
+    $changed += Optimize-PicturesInRange ($doc.Content) ($avail - 32)
+
+    for ($si = 1; $si -le $doc.Shapes.Count; $si++) {
+        try {
+            $s = $doc.Shapes.Item($si)
+            if ($s.Type -ne 17 -or $s.Width -lt 40) { continue }
+            try { $s.WrapFormat.Type = 4 } catch {}
+            if ($s.Width -gt $avail) { $s.Width = $avail }
+            try { $s.TextFrame.WordWrap = -1 } catch {}
+            try { $s.TextFrame.AutoSize = 1 } catch {}
+            $changed += Optimize-PicturesInRange ($s.TextFrame.TextRange) ($s.Width - 14)
+            for ($pi = 1; $pi -le $s.TextFrame.TextRange.Paragraphs.Count; $pi++) {
+                try {
+                    $p = $s.TextFrame.TextRange.Paragraphs.Item($pi)
+                    $p.Format.SpaceBefore = 0
+                    $p.Format.SpaceAfter = 3
+                    $p.Format.LineSpacingRule = 5
+                    $p.Format.LineSpacing = 13.8
+                } catch {}
+            }
+            # 自动高度失效时，避免文本框固定撑满整页；高度上限仍保留完整页面可用区。
+            if ($s.Height -gt $pageHeight) {
+                $s.TextFrame.AutoSize = 1
+            }
+            $changed++
+        } catch {}
+    }
+    return $changed
+}
+
+function Balance-TextBoxPagination($doc) {
+    # 文本框仅差少量空间就能接到前页时，前后截图同步小幅等比缩小。
+    # 最大缩小25%，避免为了凑页把截图压到看不清。
+    $changed = 0
+    try { $doc.Repaginate() } catch {}
+    for ($si = 1; $si -le $doc.Shapes.Count; $si++) {
+        try {
+            $s = $doc.Shapes.Item($si)
+            if ($s.Type -ne 17 -or $s.Width -lt 40) { continue }
+            if ($s.Anchor.Start -lt 2) { continue }
+            $prev = $doc.Range(0, $s.Anchor.Start - 1)
+            $shapePage = $s.Anchor.Information(3)
+            $prevPage = $prev.Information(3)
+            if ($shapePage -ne ($prevPage + 1)) { continue }
+
+            $remaining = $doc.PageSetup.PageHeight - $doc.PageSetup.BottomMargin - $prev.Information(6) - 16
+            $deficit = $s.Height - $remaining
+            if ($deficit -le 0 -or $remaining -lt 220) { continue }
+
+            $pics = @()
+            for ($pi = 1; $pi -le $s.TextFrame.TextRange.InlineShapes.Count; $pi++) {
+                $pics += $s.TextFrame.TextRange.InlineShapes.Item($pi)
+            }
+            for ($pi = $doc.InlineShapes.Count; $pi -ge 1; $pi--) {
+                $candidate = $doc.InlineShapes.Item($pi)
+                if ($candidate.Range.End -le $s.Anchor.Start -and $candidate.Range.Information(3) -eq $prevPage) {
+                    $pics += $candidate
+                    break
+                }
+            }
+            $totalHeight = 0.0
+            foreach ($pic in $pics) { $totalHeight += $pic.Height }
+            if ($totalHeight -le 0) { continue }
+
+            $ratio = 1 - (($deficit + 4) / $totalHeight)
+            if ($ratio -lt 0.75 -or $ratio -ge 1) { continue }
+            foreach ($pic in $pics) {
+                $oldWidth = $pic.Width
+                $oldHeight = $pic.Height
+                $pic.LockAspectRatio = -1
+                $pic.Width = $oldWidth * $ratio
+                $pic.Height = $oldHeight * $ratio
+            }
+            try { $s.TextFrame.AutoSize = 1 } catch {}
+            $changed++
+            try { $doc.Repaginate() } catch {}
+        } catch {}
+    }
+    return $changed
 }
 
 function Repair-OneDocument([string]$path) {
@@ -117,10 +554,12 @@ function Repair-OneDocument([string]$path) {
     }
 
     try {
+        # 每次处理前都重新备份当前状态：旧的 .bak 先挪成 .bak.1，避免二次处理时备份被覆盖。
         $bak = $path + ".bak"
-        if (-not (Test-Path -LiteralPath $bak)) {
-            Copy-Item -LiteralPath $path -Destination $bak -Force -ErrorAction Stop
+        if (Test-Path -LiteralPath $bak) {
+            try { Move-Item -LiteralPath $bak -Destination ($path + ".bak.1") -Force -ErrorAction SilentlyContinue } catch {}
         }
+        Copy-Item -LiteralPath $path -Destination $bak -Force -ErrorAction Stop
 
         $app = New-Object -ComObject KWps.Application
         try { $app.Visible = $false } catch {}
@@ -145,45 +584,88 @@ function Repair-OneDocument([string]$path) {
             $w = 0.0
             for ($ci = 1; $ci -le $t.Columns.Count; $ci++) { $w += $t.Columns.Item($ci).Width }
 
-            # 宽度判定：列宽若是"自动"（WPS 回读为 9999999），交给 WPS 按内容算，视为合规不碰
-            # 只有能读出真实列宽时，才判断是否明显偏离页宽（允许因图片/内容挤占略超 15pt）
+            # 只有能读出真实列宽时才判断总宽；自动列宽的回读值 9999999 不参与判断。
             $widthBad = $false
             if (($w -lt 10000) -and (($w -lt ($avail - 2)) -or ($w -gt ($avail + 15)))) { $widthBad = $true }
-            $isOk = (-not $widthBad) -and
-                    ($t.Rows.HeightRule -eq 0) -and
-                    ($t.Rows.AllowBreakAcrossPages -ne 0) -and
-                    ($t.Cell(1,1).VerticalAlignment -eq 0) -and
-                    ($t.AllowAutoFit)
 
-            if ($isOk) { $already++; continue }
+            # 保留模板原有列宽，禁止 WPS 随文字或图片重新挤压各列。
+            $tableChanged = $false
+            if ($t.AllowAutoFit) {
+                $t.AllowAutoFit = $false
+                $tableChanged = $true
+            }
 
-            # 只动表格自身属性，绝不重新分配列宽（重新分配会把图片挤出格子被裁掉）
-            # 1) 打开内容自适应，让图片/长文字所在的列自己撑开
-            $t.AllowAutoFit = $true
-            # 2) 总宽钉在页面可用宽度（不用百分比，WPS 的百分比会算成 102.6%）
-            try { $t.PreferredWidthType = 3 } catch {}
-            $t.PreferredWidth = [math]::Round($avail, 1)
+            # 只有表格总宽明显异常时才调整总宽，不重新分配每一列的宽度。
+            if ($widthBad) {
+                try { $t.PreferredWidthType = 3 } catch {}
+                $t.PreferredWidth = [math]::Round($avail, 1)
+                $tableChanged = $true
+            }
 
-            # 3) 行高改自动，不留固定空白
-            $t.Rows.HeightRule = 0
-            $t.Rows.Height = 0
+            # 必须逐行处理：整表统一写入可能保留个别行的固定/最小行高或禁止跨页设置。
+            for ($ri = 1; $ri -le $t.Rows.Count; $ri++) {
+                $r = $t.Rows.Item($ri)
+                try {
+                    if (($r.HeightRule -ne 0) -or ($r.Height -ne 0)) {
+                        $r.HeightRule = 0
+                        $r.Height = 0
+                        $tableChanged = $true
+                    }
+                } catch {}
+                try {
+                    if ($r.AllowBreakAcrossPages -eq 0) {
+                        $r.AllowBreakAcrossPages = -1
+                        $tableChanged = $true
+                    }
+                } catch {}
+            }
 
-            # 4) 允许跨页断行
-            $t.Rows.AllowBreakAcrossPages = $true
+            # 单元格内容顶端对齐；不碰段落字体、缩进和行距。
+            try { $t.Range.Cells.VerticalAlignment = 0 } catch {}
 
-            # 5) 单元格内容顶端对齐
-            $t.Range.Cells.VerticalAlignment = 0
-
-            $fixed++
+            if ($tableChanged) { $fixed++ } else { $already++ }
         }
 
-        # 清掉被大量空回车撑出的整页空白：每个单元格最多留 2 个连续空段
+        # 先清理异常空白，再统一段落、代码、图片和文本框布局。
+        $alignFixed = 0
+        try { $alignFixed = Normalize-InputParagraphs $doc } catch {}
         $blankRemoved = 0
-        try { $blankRemoved = Compress-BlankParagraphs $doc } catch {}
+        $breakRemoved = 0
+        $forcedRemoved = 0
+        $emptyShapeRemoved = 0
+        $convertedTextBoxes = 0
+        $spacingFixed = 0
+        $codeFixed = 0
+        $keepFixed = 0
+        $layoutFixed = 0
+        $balanceFixed = 0
+        try { $blankRemoved = Remove-TrailingBlankParagraphs $doc } catch {}
+        try { $breakRemoved = Remove-TextBoxPageBreaks $doc } catch {}
+        try { $convertedTextBoxes = Convert-ResultTextBoxesToTable $doc } catch {}
+        try { $forcedRemoved = Remove-ForcedBreaksInTables $doc } catch {}
+        try { $emptyShapeRemoved = Remove-EmptyShapes $doc } catch {}
+        try { $spacingFixed = Optimize-BodySpacing $doc } catch {}
+        try { $codeFixed = Optimize-CodeBlocks $doc } catch {}
+        try { $keepFixed = Optimize-KeepWithNext $doc } catch {}
+        try { $layoutFixed = Optimize-TextBoxesAndPictures $doc $avail } catch {}
+        try { $balanceFixed = Balance-TextBoxPagination $doc } catch {}
+        $splitFixed = 0
+        try { $splitFixed = Fix-SplitLabelRows $doc } catch {}
 
         $doc.Save()
         Say ("  - {0}: 共 {1} 个表格，修复 {2} 个，原本就合规 {3} 个" -f $name, $tcount, $fixed, $already)
-        if ($blankRemoved -gt 0) { Say ("  - {0}: 顺手清理了 {1} 个多余空行" -f $name, $blankRemoved) }
+        if ($alignFixed -gt 0) { Say ("  - {0}: 修正了 {1} 个正文输入段落的对齐方式" -f $name, $alignFixed) }
+        if ($blankRemoved -gt 0) { Say ("  - {0}: 清理了 {1} 个单元格末尾多余空段" -f $name, $blankRemoved) }
+        if ($breakRemoved -gt 0) { Say ("  - {0}: 移除了 {1} 个文本框前多余分页符" -f $name, $breakRemoved) }
+        if ($forcedRemoved -gt 0) { Say ("  - {0}: 清除了 {1} 处表格内强制分页，消除页尾大片空白" -f $name, $forcedRemoved) }
+        if ($emptyShapeRemoved -gt 0) { Say ("  - {0}: 删除了 {1} 个残留空文本框" -f $name, $emptyShapeRemoved) }
+        if ($convertedTextBoxes -gt 0) { Say ("  - {0}: 将 {1} 个实验结果文本框移回表格，避免浮动分页留白" -f $name, $convertedTextBoxes) }
+        if ($spacingFixed -gt 0) { Say ("  - {0}: 优化了 {1} 个正文段落的间距" -f $name, $spacingFixed) }
+        if ($codeFixed -gt 0) { Say ("  - {0}: 压缩并规范了 {1} 个代码段落" -f $name, $codeFixed) }
+        if ($keepFixed -gt 0) { Say ("  - {0}: 处理了 {1} 处标题与后续内容的同页衔接" -f $name, $keepFixed) }
+        if ($layoutFixed -gt 0) { Say ("  - {0}: 优化了 {1} 处图片或文本框布局" -f $name, $layoutFixed) }
+        if ($balanceFixed -gt 0) { Say ("  - {0}: 微调了 {1} 处图文分页衔接，减少页尾留白" -f $name, $balanceFixed) }
+        if ($splitFixed -gt 0) { Say ("  - {0}: 让 {1} 个竖排标签行整行从新页开始，避免标签被压成倒序" -f $name, $splitFixed) }
     } catch {
         Say ("  ! {0}: 失败 {1}" -f $name, $_.Exception.Message.Split([Environment]::NewLine)[0])
         $rc = 1
@@ -232,9 +714,11 @@ if (-not [string]::IsNullOrWhiteSpace($Source)) {
 
     $rc = Repair-OneDocument $outPath
 
-    # 产出副本旁边的 .bak 一律清掉，不留垃圾
-    $obak = $outPath + ".bak"
-    if (Test-Path -LiteralPath $obak) { Remove-Item -LiteralPath $obak -Force -ErrorAction SilentlyContinue }
+    # 产出副本旁边的 .bak / .bak.1 一律清掉，不留垃圾
+    foreach ($ext in @(".bak", ".bak.1")) {
+        $obak = $outPath + $ext
+        if (Test-Path -LiteralPath $obak) { Remove-Item -LiteralPath $obak -Force -ErrorAction SilentlyContinue }
+    }
 
     if ($rc -eq 0) {
         # 原文件送回收站（不是永久删，能还原）
@@ -373,6 +857,6 @@ foreach ($f in $files) {
 }
 
 Say ("完成：成功 {0} 个，被占用跳过 {1} 个，失败 {2} 个" -f $okCount, $skipCount, $failCount)
-Say "原文件已备份为 原名.bak，确认无误后可自行删除"
+Say "原文件已备份为 原名.bak（再次处理时旧备份会变为 原名.bak.1），确认无误后可自行删除"
 Write-Host ""
-Write-Host "Done. Log: Desktop\fix_table_log.txt"
+Write-Host ("Done. 日志: " + $LogPath)
